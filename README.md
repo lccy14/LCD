@@ -10,7 +10,7 @@ WiFi/BLE 扫描、USB 网络共享、自动熄屏、系统诊断、电脑监控�
 
 | 部件 | 说明 |
 | --- | --- |
-| 主控 | ESP32-S3R8（内置 8MB Octal PSRAM，板载 8MB Flash）；第三版 PCB 为 `BOARD_REV=3` |
+| 主控 | ESP32-S3R8（内置 8MB Octal PSRAM，已换 16MB Flash）；第三版 PCB 为 `BOARD_REV=3` |
 | 屏幕 | ST7789，320×240，8 位并行（Intel I80）接口 |
 | 触摸 | FT6336（I2C，地址 `0x38`） |
 | 存储 | microSD 卡座，走 **SDMMC** 主机（非 SPI） |
@@ -59,7 +59,7 @@ idf.py flash monitor
 2. **ESP-IDF: Build** 编译。
 3. **ESP-IDF: Flash** 烧录；**ESP-IDF: Monitor** 看日志。
 
-分区表见 [`partitions.csv`](./partitions.csv)（`factory` 6MB，给中文字库留空间；`storage` 1.94MB 预留给小说文本）。
+分区表见 [`partitions.csv`](./partitions.csv)（`factory` 8MB，给中文字库和后续功能留空间；`storage` 7.94MB 预留给小说文本/缓存/自定义数据）。Flash 容量已在 `sdkconfig.defaults` 固定为 `CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y`，避免重新生成配置时回退到 8MB。
 
 ---
 
@@ -189,10 +189,29 @@ idf.py flash monitor
   - 复位原因 / 任务数
   - 内部 RAM：空闲、历史最低、最大空闲块
   - PSRAM：空闲、最大空闲块
+  - Flash：物理容量、App 分区大小、数据分区大小（从 Flash ID 和当前分区表读取，不写死容量）
   - WiFi 状态；已连接时附带 IP
   - USB 模式：NCM / CDC / U盘 / 声卡 / 未启用
   - SD 卡：线数、实际时钟、理论带宽
 - 内部 RAM 历史最低值使用 `heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL)`，不会把 PSRAM 混进去。
+
+### 系统 / 关于本机
+- 入口：App 列表里的「系统」图标。
+- 页面为可上下滚动的信息列表，每 1 秒自动刷新一次，集中展示固件和硬件状态。
+- 显示内容共 19 项：
+  - CPU 频率
+  - 芯片型号 / revision / 核心数
+  - SDK 版本、编译时间
+  - 复位原因、运行时间、任务数
+  - 内部 RAM 空闲 / 最大空闲块
+  - PSRAM 空闲 / 总量
+  - Flash 物理容量、App 分区大小、数据分区大小（同时显示 MB 和 KB，从 Flash ID 与当前分区表读取）
+  - WiFi STA MAC 地址
+  - WiFi 状态；已连接时附带 IP
+  - USB 模式：NCM 网络共享 / CDC 调试串口 / 模拟U盘 / USB 声卡 / 未启用
+  - SD 卡：挂载状态、线数、实际时钟、理论带宽
+  - 芯片温度（内部温度传感器可用时显示）
+- 与「系统诊断」页的区别：这里更偏静态设备信息（版本、分区、MAC、温度等）；「系统诊断」页偏运行状态（帧率、内存历史最低、PSRAM 最大块等）。
 
 ### 电脑监控
 - 在电脑端运行配套程序（见 `tools/`），经 WiFi 把电脑状态上报到设备显示。
@@ -241,7 +260,7 @@ idf.py flash monitor
 ├── assets/               # 图片资源
 ├── tools/                # 辅助脚本（图片转换、烧录等）
 ├── wiring_diagram.txt    # 引脚接线图
-├── partitions.csv        # 分区表（8MB Flash）
+├── partitions.csv        # 分区表（16MB Flash）
 ├── sdkconfig.defaults    # 关键配置（内存/中文/图片解码）
 └── CMakeLists.txt
 ```

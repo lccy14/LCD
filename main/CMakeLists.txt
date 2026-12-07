@@ -4,4 +4,4 @@ idf_component_register(SRCS "usb_ncm.c" "voice_tts.c" "voice_asr.c" "mic_rec.c" 
                               esp_wifi esp_netif esp_event nvs_flash lwip
                               esp_http_client esp-tls mbedtls bt
                               fatfs sdmmc esp_driver_sdmmc esp_tinyusb usb_device_uac
-                              esp_driver_tsens)
+                              esp_driver_tsens spi_flash esp_partition)

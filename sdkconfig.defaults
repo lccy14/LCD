@@ -1,3 +1,10 @@
+# ---------------------------------------------------------------------------
+# Flash：第三版硬件已换 16MB Flash。
+# 不要在 menuconfig 里漏改，否则烧录工具仍按 8MB 生成镜像/校验分区。
+# ---------------------------------------------------------------------------
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="16MB"
+
 CONFIG_BT_ENABLED=y
 CONFIG_BT_BLE_ENABLED=y
 CONFIG_BT_NIMBLE_ENABLED=y

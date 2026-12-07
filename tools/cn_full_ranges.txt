@@ -42,18 +42,18 @@
 #   bpp=2  →  约 1.45 MB  （4 级灰度，尚可）
 #   bpp=1  →  约 0.85 MB  （无抗锯齿，毛边明显，不推荐正文）
 #
-#   当前 app 约 1.4MB，factory 分区 4MB：
-#     bpp=4 → 合计约 4.2MB，超出，需要把 factory 扩到 6MB
-#     bpp=2 → 合计约 2.9MB，4MB 够用
+#   当前 app 约 1.4MB，factory 分区为 8MB（16MB Flash 分区表）：
+#     bpp=4 → 合计约 4.2MB，8MB 空间充足
+#     bpp=2 → 合计约 2.9MB，同样可用
 #
 # ------------------------------------------------------------
 # 三、生成命令（PowerShell，在字体文件所在目录执行）
 # ------------------------------------------------------------
-# 方案 A：bpp=4（画质最好，需先把 partitions.csv 的 factory 改成 0x600000）
+# 方案 A：bpp=4（画质最好，当前 factory=0x800000，空间充足）
 #
 # lv_font_conv --font NotoSansSC-Regular.otf --size 16 --bpp 4 --no-compress -r 0x20-0x7E,0x3000-0x303F,0xFF01-0xFF5E,0x4E00-0x9FA5 --format lvgl -o lv_font_cn_16.c --force-fast-kern-format
 #
-# 方案 B：bpp=2（体积小，4MB 分区直接用）
+# 方案 B：bpp=2（体积小，当前 8MB 分区也可直接用）
 #
 # lv_font_conv --font NotoSansSC-Regular.otf --size 16 --bpp 2 --no-compress -r 0x20-0x7E,0x3000-0x303F,0xFF01-0xFF5E,0x4E00-0x9FA5 --format lvgl -o lv_font_cn_16.c --force-fast-kern-format
 #
@@ -69,4 +69,4 @@
 # 2. 生成的 .c 放进 main/ 后，确认变量名是 lv_font_cn_16
 #    （若在线转换默认名不同，把文件名/变量名统一成 lv_font_cn_16 即可）。
 # 3. 若体积超标导致编译报错 region `flash' overflowed，
-#    就把 partitions.csv 的 factory 改大（8MB Flash 完全可以给 6MB）。
+#    检查 partitions.csv 的 factory 分区；当前 16MB Flash 给 factory 8MB。

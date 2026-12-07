@@ -22,6 +22,8 @@
 #include "esp_log.h"
 #include "esp_heap_caps.h"
 #include "esp_system.h"      /* esp_reset_reason / esp_get_minimum_free_heap_size */
+#include "esp_flash.h"       /* 系统诊断页：读取物理 Flash 容量 */
+#include "esp_partition.h"   /* 系统诊断页：读取 App/storage 分区大小 */
 #include "esp_heap_caps.h"   /* heap_caps_malloc PSRAM for prerender_home_bg */
 #include "snake.h"            /* 贪吃蛇 */
 #include "novel_text.h"
@@ -5050,10 +5052,48 @@ static int      s_appmem_p_ps  = 0;         /* 进入前 PSRAM free */
 
 static lv_obj_t *g_sysinfo_screen = NULL;
 /* g_sysinfo_timer 已统一在文件顶部声明 */
-static lv_obj_t *g_sysinfo_labels[11];
+#define SYSINFO_LABEL_COUNT 19
+static lv_obj_t *g_sysinfo_labels[SYSINFO_LABEL_COUNT];
 #ifdef SYSINFO_HAS_TEMP
 static temperature_sensor_handle_t s_ts = NULL;
 #endif
+
+static const char *diag_reset_reason(void);   /* 定义在系统诊断页，下面共用 */
+
+/* Flash 物理容量（KB）：优先读 Flash ID，失败再退回镜像头里的容量 */
+static uint32_t sysinfo_flash_kb(void)
+{
+    uint32_t bytes = 0;
+    if (esp_flash_get_physical_size(NULL, &bytes) != ESP_OK || bytes == 0) {
+        bytes = 0;
+        esp_flash_get_size(NULL, &bytes);
+    }
+    return bytes / 1024;
+}
+
+/* 分区大小（KB）：找不到分区时返回 0 */
+static uint32_t sysinfo_partition_kb(esp_partition_type_t type,
+                                     esp_partition_subtype_t subtype,
+                                     const char *label)
+{
+    const esp_partition_t *p = esp_partition_find_first(type, subtype, label);
+    return p ? (uint32_t)(p->size / 1024) : 0;
+}
+
+/* KB 转 0.1MB，避免浮点格式化 */
+static uint32_t sysinfo_mb10(uint32_t kb)
+{
+    return (kb * 10U + 512U) / 1024U;
+}
+
+static const char *sysinfo_usb_mode(void)
+{
+    if (usb_ncm_is_active()) return "NCM 网络共享";
+    if (usb_cdc_is_active()) return "CDC 调试串口";
+    if (usb_msc_is_active()) return "模拟U盘";
+    if (usb_uac_is_active()) return "USB 声卡";
+    return "未启用";
+}
 
 static void sysinfo_timer_cb(lv_timer_t *t)
 {
@@ -5066,17 +5106,63 @@ static void sysinfo_timer_cb(lv_timer_t *t)
     int pt = (int)(heap_caps_get_total_size(MALLOC_CAP_SPIRAM) / 1024);
     esp_chip_info_t ci; esp_chip_info(&ci);
 
+    uint32_t flash_kb = sysinfo_flash_kb();
+    uint32_t app_kb   = sysinfo_partition_kb(ESP_PARTITION_TYPE_APP,
+                                             ESP_PARTITION_SUBTYPE_APP_FACTORY, "factory");
+    uint32_t data_kb  = sysinfo_partition_kb(ESP_PARTITION_TYPE_DATA,
+                                             ESP_PARTITION_SUBTYPE_DATA_SPIFFS, "storage");
+    uint32_t up_s = (uint32_t)(esp_timer_get_time() / 1000000ULL);
+    unsigned up_min     = (unsigned)(up_s / 60);
+    unsigned up_sec     = (unsigned)(up_s % 60);
+    unsigned flash_mb10 = (unsigned)sysinfo_mb10(flash_kb);
+    unsigned app_mb10   = (unsigned)sysinfo_mb10(app_kb);
+    unsigned data_mb10  = (unsigned)sysinfo_mb10(data_kb);
+
+    char wifi_buf[96];
+    if (g_wifi_state == WIFI_STA_CONNECTED) {
+        snprintf(wifi_buf, sizeof(wifi_buf), "已连接 %s", g_wifi_ip[0] ? g_wifi_ip : "(无IP)");
+    } else if (g_wifi_state == WIFI_STA_CONNECTING) {
+        snprintf(wifi_buf, sizeof(wifi_buf), "连接中 %s", g_wifi_ssid);
+    } else if (g_wifi_state == WIFI_STA_FAILED) {
+        snprintf(wifi_buf, sizeof(wifi_buf), "连接失败 %s", g_wifi_ssid);
+    } else {
+        snprintf(wifi_buf, sizeof(wifi_buf), "未连接");
+    }
+
+    char sd_buf[96];
+    if (g_sdcard.mounted) {
+        unsigned mhz10  = (unsigned)g_sdcard.freq_khz / 100;
+        unsigned mbps10 = (unsigned)((uint32_t)g_sdcard.freq_khz * (uint32_t)g_sdcard.width / 800);
+        snprintf(sd_buf, sizeof(sd_buf), "已挂载 %d线 %u.%uMHz 理论%u.%uMB/s",
+                 g_sdcard.width, mhz10 / 10, mhz10 % 10, mbps10 / 10, mbps10 % 10);
+    } else {
+        snprintf(sd_buf, sizeof(sd_buf), "未挂载");
+    }
+
     lv_label_set_text_fmt(g_sysinfo_labels[0],  "CPU 频率:    %d MHz", esp_clk_cpu_freq() / 1000000);
-    lv_label_set_text_fmt(g_sysinfo_labels[1],  "内部 RAM:    空闲 %d KB", f);
-    lv_label_set_text_fmt(g_sysinfo_labels[2],  "内部 RAM:    最大块 %d KB", b);
-    lv_label_set_text_fmt(g_sysinfo_labels[3],  "PSRAM:       空闲 %d KB", pf);
-    lv_label_set_text_fmt(g_sysinfo_labels[4],  "PSRAM:       总量 %d KB", pt);
-    lv_label_set_text_fmt(g_sysinfo_labels[5],  "芯片:        ESP32-S3  x%d", ci.cores);
-    lv_label_set_text_fmt(g_sysinfo_labels[6],  "SDK:         %s", esp_get_idf_version());
-    lv_label_set_text_fmt(g_sysinfo_labels[7],  "MAC:         %02X:%02X:%02X:%02X:%02X:%02X",
+    lv_label_set_text_fmt(g_sysinfo_labels[1],  "芯片:        ESP32-S3 rev %d.%d  x%d",
+                          ci.revision / 100, ci.revision % 100, ci.cores);
+    lv_label_set_text_fmt(g_sysinfo_labels[2],  "SDK:         %s", esp_get_idf_version());
+    lv_label_set_text_fmt(g_sysinfo_labels[3],  "编译:        %s %s", __DATE__, __TIME__);
+    lv_label_set_text_fmt(g_sysinfo_labels[4],  "复位原因:    %s", diag_reset_reason());
+    lv_label_set_text_fmt(g_sysinfo_labels[5],  "运行时间:    %u分%02u秒",
+                          up_min, up_sec);
+    lv_label_set_text_fmt(g_sysinfo_labels[6],  "任务数:      %u", (unsigned)uxTaskGetNumberOfTasks());
+    lv_label_set_text_fmt(g_sysinfo_labels[7],  "内部 RAM:    空闲 %d KB", f);
+    lv_label_set_text_fmt(g_sysinfo_labels[8],  "内部 RAM:    最大块 %d KB", b);
+    lv_label_set_text_fmt(g_sysinfo_labels[9],  "PSRAM:       空闲 %d KB", pf);
+    lv_label_set_text_fmt(g_sysinfo_labels[10], "PSRAM:       总量 %d KB", pt);
+    lv_label_set_text_fmt(g_sysinfo_labels[11], "Flash 物理:   %u.%u MB (%u KB)",
+                          flash_mb10 / 10, flash_mb10 % 10, (unsigned)flash_kb);
+    lv_label_set_text_fmt(g_sysinfo_labels[12], "App 分区:     %u.%u MB (%u KB)",
+                          app_mb10 / 10, app_mb10 % 10, (unsigned)app_kb);
+    lv_label_set_text_fmt(g_sysinfo_labels[13], "数据分区:     %u.%u MB (%u KB)",
+                          data_mb10 / 10, data_mb10 % 10, (unsigned)data_kb);
+    lv_label_set_text_fmt(g_sysinfo_labels[14], "MAC:         %02X:%02X:%02X:%02X:%02X:%02X",
                           mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
-    lv_label_set_text_fmt(g_sysinfo_labels[8],  "WiFi:        %s",
-                          g_wifi_state == WIFI_STA_CONNECTED ? "已连接" : "未连接");
+    lv_label_set_text_fmt(g_sysinfo_labels[15], "WiFi:        %s", wifi_buf);
+    lv_label_set_text_fmt(g_sysinfo_labels[16], "USB 模式:    %s", sysinfo_usb_mode());
+    lv_label_set_text_fmt(g_sysinfo_labels[17], "SD 卡:       %s", sd_buf);
 #ifdef SYSINFO_HAS_TEMP
     if (s_ts) {
         float tp = 0;
@@ -5085,17 +5171,16 @@ static void sysinfo_timer_cb(lv_timer_t *t)
              * 故用标准库 snprintf 格式化（与天气温度同一做法），避免打印出 "f" */
             char tbuf[32];
             snprintf(tbuf, sizeof(tbuf), "芯片温度:    %.1f °C", (double)tp);
-            lv_label_set_text(g_sysinfo_labels[9], tbuf);
+            lv_label_set_text(g_sysinfo_labels[18], tbuf);
         } else {
-            lv_label_set_text(g_sysinfo_labels[9], "芯片温度:    读取失败");
+            lv_label_set_text(g_sysinfo_labels[18], "芯片温度:    读取失败");
         }
     } else {
-        lv_label_set_text(g_sysinfo_labels[9], "芯片温度:    未启用");
+        lv_label_set_text(g_sysinfo_labels[18], "芯片温度:    未启用");
     }
 #else
-    lv_label_set_text(g_sysinfo_labels[9], "芯片温度:    未启用(需 temperature_sensor)");
+    lv_label_set_text(g_sysinfo_labels[18], "芯片温度:    未启用(需 temperature_sensor)");
 #endif
-    lv_label_set_text_fmt(g_sysinfo_labels[10], "编译:        %s %s", __DATE__, __TIME__);
 }
 
 static void build_sysinfo_screen(lv_obj_t *scr)
@@ -5114,7 +5199,7 @@ static void build_sysinfo_screen(lv_obj_t *scr)
     lv_obj_add_flag(cont, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(cont, LV_DIR_VER);
 
-    for (int i = 0; i < 11; i++) {
+    for (int i = 0; i < SYSINFO_LABEL_COUNT; i++) {
         lv_obj_t *l = lv_label_create(cont);
         lv_obj_set_width(l, LCD_W - 22);
         lv_obj_set_style_text_font(l, &lv_font_cn_16, 0);
@@ -5405,17 +5490,17 @@ static void build_log_screen(lv_obj_t *parent)
     s_log_font.fallback = &lv_font_cn_16;
 
     static const uint32_t initial_colors[DIAG_LABEL_COUNT] = {
-        0x9AA0B5, 0x9AA0B5, 0x5AB0FF, 0xC8CDD8, 0xC8CDD8, 0xC8CDD8,
-        0x5AB0FF, 0x5AB0FF, 0xC8CDD8, 0x9AA0B5, 0xC8CDD8,
+        0x9AA0B5, 0x9AA0B5, 0x5AB0FF, 0xC8CDD8, 0xC8CDD8,
+        0xC8CDD8, 0x5AB0FF, 0x5AB0FF, 0xC8CDD8, 0x9AA0B5, 0xC8CDD8,
     };
     static const char *initial_text[DIAG_LABEL_COUNT] = {
         "运行时长 --分--秒   帧率 --",
         "复位原因 --   任务数 --",
         "内存状态",
-        "内部RAM 空闲 --KB",
-        "内部RAM 历史最低 --KB",
+        "内部RAM 空闲 --KB / 历史最低 --KB",
         "内部RAM 最大空闲块 --KB",
         "PSRAM 空闲 --KB / 最大空闲块 --KB",
+        "Flash物理 --MB App --MB 数据 --MB",
         "网络状态",
         "WiFi 状态 --",
         "USB 模式 --",
@@ -5480,6 +5565,21 @@ static void ui_log_screen_refresh(void)
     unsigned ps_blk   = (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) / 1024);
     unsigned tasks    = (unsigned)uxTaskGetNumberOfTasks();
 
+    /* Flash 信息：物理容量来自 Flash ID，不是写死的 CONFIG；
+     * App/数据分区大小来自当前烧录的分区表。 */
+    uint32_t flash_bytes = 0;
+    if (esp_flash_get_physical_size(NULL, &flash_bytes) != ESP_OK || flash_bytes == 0) {
+        flash_bytes = 0;
+        esp_flash_get_size(NULL, &flash_bytes);
+    }
+    const esp_partition_t *app_part = esp_partition_find_first(
+        ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_FACTORY, "factory");
+    const esp_partition_t *data_part = esp_partition_find_first(
+        ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, "storage");
+    unsigned flash_mb10 = (unsigned)(((uint64_t)flash_bytes * 10 + 524288) / 1048576);
+    unsigned app_mb10   = app_part  ? (unsigned)(((uint64_t)app_part->size  * 10 + 524288) / 1048576) : 0;
+    unsigned data_mb10  = data_part ? (unsigned)(((uint64_t)data_part->size * 10 + 524288) / 1048576) : 0;
+
     char wifi_info[64];
     uint32_t wifi_color;
     if (g_wifi_state == WIFI_STA_CONNECTED) {
@@ -5532,17 +5632,21 @@ static void ui_log_screen_refresh(void)
                           diag_reset_reason(), tasks);
 
     lv_obj_set_style_text_color(g_diag_labels[3], lv_color_hex(mem_color), 0);
-    lv_label_set_text_fmt(g_diag_labels[3], "内部RAM 空闲 %uKB", int_kb);
+    lv_label_set_text_fmt(g_diag_labels[3], "内部RAM 空闲%uKB / 历史最低%uKB",
+                          int_kb, int_min);
 
     lv_obj_set_style_text_color(g_diag_labels[4], lv_color_hex(mem_color), 0);
-    lv_label_set_text_fmt(g_diag_labels[4], "内部RAM 历史最低 %uKB", int_min);
+    lv_label_set_text_fmt(g_diag_labels[4], "内部RAM 最大空闲块 %uKB", int_blk);
 
-    lv_obj_set_style_text_color(g_diag_labels[5], lv_color_hex(mem_color), 0);
-    lv_label_set_text_fmt(g_diag_labels[5], "内部RAM 最大空闲块 %uKB", int_blk);
-
-    lv_obj_set_style_text_color(g_diag_labels[6], lv_color_hex(ps_color), 0);
-    lv_label_set_text_fmt(g_diag_labels[6], "PSRAM 空闲 %uKB / 最大空闲块 %uKB",
+    lv_obj_set_style_text_color(g_diag_labels[5], lv_color_hex(ps_color), 0);
+    lv_label_set_text_fmt(g_diag_labels[5], "PSRAM 空闲%uKB / 最大空闲块%uKB",
                           ps_kb, ps_blk);
+
+    lv_obj_set_style_text_color(g_diag_labels[6], lv_color_hex(0x5AB0FF), 0);
+    lv_label_set_text_fmt(g_diag_labels[6], "Flash物理%u.%uMB App%u.%uMB 数据%u.%uMB",
+                          flash_mb10 / 10, flash_mb10 % 10,
+                          app_mb10 / 10, app_mb10 % 10,
+                          data_mb10 / 10, data_mb10 % 10);
 
     lv_obj_set_style_text_color(g_diag_labels[8], lv_color_hex(wifi_color), 0);
     lv_label_set_text_fmt(g_diag_labels[8], "WiFi 状态 %s", wifi_info);
